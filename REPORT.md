@@ -1,4 +1,4 @@
-# StemSig Solo 实验报告
+# GLS254z 实验报告
 
 ## 结果
 

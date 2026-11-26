@@ -35,7 +35,7 @@ build_guest() {
     local name=$1 features=$2
     cargo build --locked --release --manifest-path guest/Cargo.toml \
         --target-dir build/guest-target --target "$target" --features "$features"
-    cp -- "build/guest-target/$target/release/stemsig-solo-lock" "build/elf/$name"
+    cp -- "build/guest-target/$target/release/gls254z-lock" "build/elf/$name"
 }
 build_gls() {
     local name=$1 features=$2
@@ -55,7 +55,7 @@ build_guest jq255e jq
 build_guest ed25519 ed
 build_guest secp256k1-schnorr bip340
 
-build/host-target/release/stemsig-solo-bench build/elf "$output"
+build/host-target/release/gls254z-bench build/elf "$output"
 python3 scripts/elf.py build/elf "$output/elf.tsv"
 python3 scripts/summary.py "$output/samples.tsv" "$output/summary.tsv"
 

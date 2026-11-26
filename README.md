@@ -1,4 +1,4 @@
-# StemSig Solo
+# GLS254z
 
 独立的 CKB 单签 Lock 性能实验。最快的 GLS254 变体在 32 笔完整单人转账中消耗 **192,964–198,441 CKB-VM cycles**，中位数为 **195,978.5 cycles**。
 

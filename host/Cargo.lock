@@ -1900,7 +1900,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "stemsig-solo-bench"
+name = "gls254z-bench"
 version = "0.1.0"
 dependencies = [
  "ckb-resource",

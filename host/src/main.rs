@@ -377,6 +377,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn seed(tag: &[u8], index: usize) -> [u8; 32] {
     let mut state = new_blake2b();
+    // Preserve the original fixture domain across project renames.
     state.update(b"StemSig Solo public fixture");
     state.update(&(index as u64).to_le_bytes());
     state.update(tag);
