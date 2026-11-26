@@ -1,0 +1,335 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -131,9 +131,11 @@
+ version = "0.6"
+ 
+ [dependencies.sha2]
++default-features = false
+ version = "0.10.2"
+ 
+ [dependencies.sha3]
++default-features = false
+ version = "0.10.6"
+ 
+ [dev-dependencies.hex]
+@@ -143,6 +145,11 @@
+ version = "0.4.3"
+ 
+ [features]
++zbc-mul = []
++zbc-square = []
++zbc-fused = []
++point-vartime = []
++rv64-glv = []
+ alloc = []
+ blake2s = []
+ decaf448 = ["ed448"]
+--- a/src/backend/w64/gfb254_m64.rs
++++ b/src/backend/w64/gfb254_m64.rs
+@@ -3,6 +3,63 @@
+ 
+ use super::{sgnw};
+ 
++// Enable these helpers only for the RV64 experiment. The guest uses VM2.
++#[cfg(all(target_arch = "riscv64", feature = "zbc-mul"))]
++mod zbc {
++    use core::arch::asm;
++
++    #[inline(always)]
++    pub(super) fn low(a: u64, b: u64) -> u64 {
++        let out;
++        // Zbc clmul. It has no memory effects and does not trap on VM2.
++        unsafe {
++            asm!(".insn r 0x33, 1, 0x05, {out}, {a}, {b}",
++                 out = lateout(reg) out, a = in(reg) a, b = in(reg) b,
++                 options(pure, nomem, nostack));
++        }
++        out
++    }
++
++    #[inline(always)]
++    pub(super) fn high(a: u64, b: u64) -> u64 {
++        let out;
++        // Zbc clmulh, with the same preconditions as clmul.
++        unsafe {
++            asm!(".insn r 0x33, 3, 0x05, {out}, {a}, {b}",
++                 out = lateout(reg) out, a = in(reg) a, b = in(reg) b,
++                 options(pure, nomem, nostack));
++        }
++        out
++    }
++
++    #[inline(always)]
++    pub(super) fn product(a: [u64; 2], b: [u64; 2]) -> [u64; 4] {
++        let [a0, a1] = a;
++        let [b0, b1] = b;
++        let z0l = low(a0, b0);
++        let z0h = high(a0, b0);
++        let z1l = low(a1, b1);
++        let z1h = high(a1, b1);
++        let z2l = low(a0 ^ a1, b0 ^ b1);
++        let z2h = high(a0 ^ a1, b0 ^ b1);
++        [z0l, z0h ^ z2l ^ z0l ^ z1l, z1l ^ z2h ^ z0h ^ z1h, z1h]
++    }
++
++    #[inline(always)]
++    pub(super) fn reduce([h0, h1, h2, h3]: [u64; 4]) -> [u64; 2] {
++        // Fold by z^128 = z + z^64. Products have degree at most
++        // 254, so the top word has its top bit clear.
++        let k = h2 ^ h3;
++        [h0 ^ (k << 1), h1 ^ (k >> 63) ^ (h3 << 1) ^ k]
++    }
++
++    #[cfg(feature = "zbc-fused")]
++    #[inline(always)]
++    pub(super) fn xor(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
++        [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]]
++    }
++}
++
+ /// Element of GF(2^127), using modulus 1 + z^63 + z^127.
+ #[derive(Clone, Copy, Debug)]
+ pub struct GFb127([u64; 2]);
+@@ -161,6 +218,13 @@
+         x
+     }
+ 
++    #[cfg(all(target_arch = "riscv64", feature = "zbc-mul"))]
++    #[inline(always)]
++    fn set_mul(&mut self, rhs: &Self) {
++        self.0 = zbc::reduce(zbc::product(self.0, rhs.0));
++    }
++
++    #[cfg(not(all(target_arch = "riscv64", feature = "zbc-mul")))]
+     #[inline(always)]
+     fn set_mul(&mut self, rhs: &Self) {
+         // We cannot do full 64x64->128 multiplications with 4-bit spacing,
+@@ -508,6 +572,17 @@
+     }
+ 
+     // Square this value (in place).
++    #[cfg(all(target_arch = "riscv64", feature = "zbc-square"))]
++    #[inline(always)]
++    pub fn set_square(&mut self) {
++        let [a0, a1] = self.0;
++        let c3 = zbc::high(a1, a1);
++        let e = zbc::low(a1, a1) ^ c3;
++        // Odd coefficients in a square are zero, including bit 63 of e.
++        self.0 = [zbc::low(a0, a0) ^ (e << 1), zbc::high(a0, a0) ^ (c3 << 1) ^ e];
++    }
++
++    #[cfg(not(all(target_arch = "riscv64", feature = "zbc-square")))]
+     #[inline(always)]
+     pub fn set_square(&mut self) {
+         // Squaring of a 32-bit value.
+@@ -1544,6 +1619,23 @@
+         GFb127::cswap(&mut a.0[1], &mut b.0[1], ctl);
+     }
+ 
++    #[cfg(all(target_arch = "riscv64", feature = "zbc-fused"))]
++    #[inline]
++    fn set_mul(&mut self, rhs: &Self) {
++        let [a0, a1] = self.0;
++        let [b0, b1] = rhs.0;
++        let low = zbc::product(a0.0, b0.0);
++        let high = zbc::product(a1.0, b1.0);
++        let cross = zbc::product((a0 + a1).0, (b0 + b1).0);
++        // Reduction is linear. Combine the tower coefficients over
++        // GF(2)[z] before reducing the two resulting polynomials.
++        self.0 = [
++            GFb127(zbc::reduce(zbc::xor(low, high))),
++            GFb127(zbc::reduce(zbc::xor(low, cross))),
++        ];
++    }
++
++    #[cfg(not(all(target_arch = "riscv64", feature = "zbc-fused")))]
+     #[inline]
+     fn set_mul(&mut self, rhs: &Self) {
+         // (a0 + a1*u)*(b0 + b1*u)
+--- a/src/gls254.rs
++++ b/src/gls254.rs
+@@ -64,6 +64,70 @@
+ use super::{CryptoRng, RngCore};
+ use super::{Zu128, Zu256, Zu384};
+ 
++#[cfg(all(target_arch = "riscv64", feature = "rv64-glv"))]
++mod rv64_glv {
++    use core::convert::TryInto;
++    use super::Scalar;
++
++    // Schoolbook multiplication. In each step a*b + word + carry fits
++    // in 128 bits. The 64-bit limbs let RV64 use mul and mulhu.
++    #[inline(always)]
++    fn mul<const N: usize, const M: usize>(a: [u64; N], b: [u64; 2]) -> [u64; M] {
++        let mut out = [0; M];
++        for j in 0..2 {
++            let mut carry = 0;
++            for i in 0..N {
++                let z = (a[i] as u128) * (b[j] as u128)
++                    + (out[i + j] as u128) + carry;
++                out[i + j] = z as u64;
++                carry = z >> 64;
++            }
++            out[N + j] = carry as u64;
++        }
++        out
++    }
++
++    #[inline(always)]
++    fn rounded(k: [u64; 4], e: u128) -> u128 {
++        const HALF_R: [u64; 6] = [
++            0x9E5EF1BE7A1D467A, 0x1F8D23EF6E0D0ED6, 0, 0x1000000000000000, 0, 0,
++        ];
++        const R0: [u64; 2] = [0x3CBDE37CF43A8CF5, 0x3F1A47DEDC1A1DAD];
++        let mut z = mul::<4, 6>(k, [e as u64, (e >> 64) as u64]);
++        let mut carry = 0;
++        for i in 0..6 {
++            let wide = z[i] as u128 + HALF_R[i] as u128 + carry;
++            z[i] = wide as u64;
++            carry = wide >> 64;
++        }
++        let q = [(z[3] >> 61) | (z[4] << 3), (z[4] >> 61) | (z[5] << 3)];
++        z[3] &= (1u64 << 61) - 1;
++        let t = mul::<2, 4>(q, R0);
++        // Extract the borrow of (z mod 2^253) - q*(r - 2^253).
++        let mut borrow = 0;
++        for i in 0..4 {
++            let wide = (z[i] as u128).wrapping_sub(t[i] as u128 + borrow);
++            borrow = wide >> 127;
++        }
++        ((q[0] as u128) | ((q[1] as u128) << 64)).wrapping_sub(borrow)
++    }
++
++    pub(super) fn split(k: &Scalar) -> (i128, i128) {
++        const S: u128 = 0x3FFFFFFFFFFFFFFF639973CF3FA56696;
++        const T: u128 = 0x40000000000000009C668C30C05A9969;
++        let bytes = k.encode();
++        let words = core::array::from_fn(|i| {
++            u64::from_le_bytes(bytes[8 * i..8 * (i + 1)].try_into().unwrap())
++        });
++        let c = rounded(words, T);
++        let d = rounded(words, S);
++        let low = (words[0] as u128) | ((words[1] as u128) << 64);
++        let k0 = low.wrapping_sub(d.wrapping_mul(S)).wrapping_sub(c.wrapping_mul(T));
++        let k1 = d.wrapping_mul(T).wrapping_sub(c.wrapping_mul(S));
++        (k0 as i128, k1 as i128)
++    }
++}
++
+ /// An element of the GLS254 group.
+ #[derive(Clone, Copy, Debug)]
+ pub struct Point {
+@@ -2725,6 +2789,21 @@
+         R
+     }
+ 
++    /// Variant used solely for verification of public scalars.
++    #[inline(always)]
++    pub fn split_mu_verify(k: &Scalar) -> (u128, u32, u128, u32) {
++        #[cfg(all(target_arch = "riscv64", feature = "rv64-glv"))]
++        {
++            let (k0, k1) = rv64_glv::split(k);
++            (k0.unsigned_abs(), (k0 >> 127) as u32,
++             k1.unsigned_abs(), (k1 >> 127) as u32)
++        }
++        #[cfg(not(all(target_arch = "riscv64", feature = "rv64-glv")))]
++        {
++            Self::split_mu(k)
++        }
++    }
++
+     /// Given integer `u0` and `u1`, and scalar `v`, sets this point to
+     /// `u0*self + u1*mu*self + v*B`, where `mu` is a specific square
+     /// root of -1 modulo `r` (the prime subgroup order) and `B` is the
+@@ -2744,7 +2823,7 @@
+         // copy from the relevant index instead of whole table scanning).
+ 
+         // Split the second scalar with the endomorphism.
+-        let (v0, t0, v1, t1) = Self::split_mu(v);
++        let (v0, t0, v1, t1) = Self::split_mu_verify(v);
+ 
+         // Compute the window for the current point:
+         //   win[i] = i*self   (i = 1 to 16)
+@@ -2773,23 +2852,51 @@
+         let sd2 = Self::recode5_u128(v0);
+         let sd3 = Self::recode5_u128(v1);
+ 
+-        *self = Self::add_affine_affine(
+-            &Self::lookup16_affine_vartime(&PRECOMP_B, sd2[12], t0),
+-            &Self::lookup16_affine_vartime(&PRECOMP_B65, sd2[25], t0));
+-        *self += Self::add_affine_affine(
+-            &Self::lookup16_affine_zeta_vartime(&PRECOMP_B, sd3[12], t1),
+-            &Self::lookup16_affine_zeta_vartime(&PRECOMP_B65, sd3[25], t1));
+-        *self += Self::lookup16_vartime(&win_ex, sd0[12]);
+-        *self += Self::lookup16_zeta_vartime(&win_ex, sd1[12], 0);
++        #[cfg(feature = "point-vartime")]
++        {
++            *self = Self::NEUTRAL;
++        }
+ 
+-        for i in (0..12).rev() {
+-            self.set_xdouble(5);
++        #[cfg(not(feature = "point-vartime"))]
++        {
++            *self = Self::add_affine_affine(
++                &Self::lookup16_affine_vartime(&PRECOMP_B, sd2[12], t0),
++                &Self::lookup16_affine_vartime(&PRECOMP_B65, sd2[25], t0));
++            *self += Self::add_affine_affine(
++                &Self::lookup16_affine_zeta_vartime(&PRECOMP_B, sd3[12], t1),
++                &Self::lookup16_affine_zeta_vartime(&PRECOMP_B65, sd3[25], t1));
++            *self += Self::lookup16_vartime(&win_ex, sd0[12]);
++            *self += Self::lookup16_zeta_vartime(&win_ex, sd1[12], 0);
++        }
++
++        #[cfg(feature = "point-vartime")]
++        let windows = 13;
++        #[cfg(not(feature = "point-vartime"))]
++        let windows = 12;
++        for i in (0..windows).rev() {
++            if i != 12 {
++                self.set_xdouble(5);
++            }
+ 
+-            if sd0[i] != 0 {
+-                *self += Self::lookup16_vartime(&win_ex, sd0[i]);
++            #[cfg(feature = "point-vartime")]
++            {
++                if sd0[i] != 0 {
++                    *self += Self::lookup_public_nonzero(&win_ex, sd0[i]);
++                }
++                if sd1[i] != 0 {
++                    let mut p = Self::lookup_public_nonzero(&win_ex, sd1[i]);
++                    p.set_zeta(0);
++                    *self += p;
++                }
+             }
+-            if sd1[i] != 0 {
+-                *self += Self::lookup16_zeta_vartime(&win_ex, sd1[i], 0);
++            #[cfg(not(feature = "point-vartime"))]
++            {
++                if sd0[i] != 0 {
++                    *self += Self::lookup16_vartime(&win_ex, sd0[i]);
++                }
++                if sd1[i] != 0 {
++                    *self += Self::lookup16_zeta_vartime(&win_ex, sd1[i], 0);
++                }
+             }
+             if sd2[i] != 0 && sd2[i + 13] != 0 {
+                 *self += Self::add_affine_affine(
+@@ -2824,6 +2931,16 @@
+         }
+     }
+ 
++    #[cfg(feature = "point-vartime")]
++    #[inline(always)]
++    fn lookup_public_nonzero(window: &[Self; 16], digit: i8) -> Self {
++        let mut p = window[(digit.unsigned_abs() - 1) as usize];
++        if digit < 0 {
++            p.set_neg();
++        }
++        p
++    }
++
+     /// Given integer `u0` and `u1`, and scalar `v`, returns
+     /// `u0*self + u1*mu*self + v*B`, where `mu` is a specific square
+     /// root of -1 modulo `r` (the prime subgroup order) and `B` is the

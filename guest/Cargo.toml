@@ -1,0 +1,30 @@
+[package]
+name = "stemsig-solo-lock"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+gls = ["crrl/gls254", "crrl/gfb254_m64"]
+jq = ["crrl/jq255e"]
+ed = ["dep:ed25519-dalek"]
+bip340 = ["dep:k256"]
+zbc-mul = ["gls", "crrl/zbc-mul"]
+zbc-square = ["zbc-mul", "crrl/zbc-square"]
+zbc-fused = ["zbc-square", "crrl/zbc-fused"]
+point-vartime = ["zbc-fused", "crrl/point-vartime"]
+rv64-glv = ["zbc-fused", "crrl/rv64-glv"]
+probe = ["gls"]
+
+[dependencies]
+ckb-std = { version = "=1.1.0", default-features = false, features = ["ckb-types", "allocator"] }
+blake2b-ref = "=0.3.1"
+crrl = { path = "../build/crrl", optional = true, default-features = false }
+ed25519-dalek = { version = "=2.2.0", optional = true, default-features = false }
+k256 = { version = "=0.13.4", optional = true, default-features = false, features = ["schnorr"] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = "debuginfo"

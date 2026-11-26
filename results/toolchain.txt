@@ -1,0 +1,17 @@
+rustc 1.95.0 (59807616e 2026-04-14)
+binary: rustc
+commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860
+commit-date: 2026-04-14
+host: x86_64-unknown-linux-gnu
+release: 1.95.0
+LLVM version: 22.1.2
+cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+cc (Debian 14.2.0-19) 14.2.0
+Python 3.12.14
+Linux 6.18.57 x86_64
+CPU: AMD EPYC 9V74 80-Core Processor
+guest_target=riscv64imac-unknown-none-elf
+RUSTFLAGS=
+CARGO_ENCODED_RUSTFLAGS=''
+CARGO_PROFILE_RELEASE_OPT_LEVEL=
+crrl_0.9.0_crate_sha256=ca032663238726938d4ca23189575167143599eb219b591270c0d268ca9259b0
