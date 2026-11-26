@@ -27,4 +27,4 @@ k256 = { version = "=0.13.4", optional = true, default-features = false, feature
 codegen-units = 1
 lto = "fat"
 panic = "abort"
-strip = "debuginfo"
+strip = "symbols"
